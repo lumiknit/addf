@@ -7,7 +7,7 @@ The name 'ADDF' is used since it may sound similar to 'HTTP'.
 ## Installation
 
 ```bash
-cargo install https://github.com/lumiknit/addf
+cargo install --git https://github.com/lumiknit/addf
 
 addf --help
 ```
