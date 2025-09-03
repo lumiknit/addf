@@ -1,4 +1,5 @@
 use crate::parse::{Formatter, HttpRequest};
+use crate::utils::{escape_shell, url_encode};
 
 #[derive(Debug, Clone)]
 pub enum OutputTool {
@@ -778,46 +779,4 @@ pub fn generate_output(tool: &OutputTool, request: &HttpRequest) -> String {
         OutputTool::Go => GoGenerator.generate(request),
         OutputTool::Ruby => RubyGenerator.generate(request),
     }
-}
-
-fn escape_shell(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-fn url_encode(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
-            ' ' => "%20".to_string(),
-            '!' => "%21".to_string(),
-            '"' => "%22".to_string(),
-            '#' => "%23".to_string(),
-            '$' => "%24".to_string(),
-            '%' => "%25".to_string(),
-            '&' => "%26".to_string(),
-            '\'' => "%27".to_string(),
-            '(' => "%28".to_string(),
-            ')' => "%29".to_string(),
-            '*' => "%2A".to_string(),
-            '+' => "%2B".to_string(),
-            ',' => "%2C".to_string(),
-            '/' => "%2F".to_string(),
-            ':' => "%3A".to_string(),
-            ';' => "%3B".to_string(),
-            '<' => "%3C".to_string(),
-            '=' => "%3D".to_string(),
-            '>' => "%3E".to_string(),
-            '?' => "%3F".to_string(),
-            '@' => "%40".to_string(),
-            '[' => "%5B".to_string(),
-            '\\' => "%5C".to_string(),
-            ']' => "%5D".to_string(),
-            '^' => "%5E".to_string(),
-            '`' => "%60".to_string(),
-            '{' => "%7B".to_string(),
-            '|' => "%7C".to_string(),
-            '}' => "%7D".to_string(),
-            _ => format!("%{:02X}", c as u8),
-        })
-        .collect()
 }

@@ -6,8 +6,8 @@ pub struct CliResult {
     pub immediate: bool,
 }
 
-impl CliResult {
-    pub fn default() -> Self {
+impl Default for CliResult {
+    fn default() -> Self {
         CliResult {
             args: Vec::new(),
             interactive: false,

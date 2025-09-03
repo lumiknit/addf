@@ -1,5 +1,8 @@
+use crate::constants::*;
+use crate::mime::MimeMapper;
 use crate::output::{OutputTool, generate_output};
 use crate::token::Token;
+use crate::utils::{is_method, is_url, normalize_header, normalize_url};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -47,13 +50,14 @@ pub struct HttpRequest {
 pub struct HttpParser {
     pub request: HttpRequest,
     waiting_for_header_value: Option<String>,
+    mime_mapper: MimeMapper,
 }
 
-impl HttpRequest {
-    pub fn new() -> Self {
+impl Default for HttpRequest {
+    fn default() -> Self {
         HttpRequest {
             url: String::new(),
-            method: "GET".to_string(),
+            method: DEFAULT_METHOD.to_string(),
             headers: HashMap::new(),
             body: None,
             query_params: HashMap::new(),
@@ -72,6 +76,12 @@ impl HttpRequest {
             output_tool: OutputTool::Curl,
         }
     }
+}
+
+impl HttpRequest {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn build_command(&self) -> String {
         generate_output(&self.output_tool, self)
@@ -83,6 +93,7 @@ impl HttpParser {
         HttpParser {
             request: HttpRequest::new(),
             waiting_for_header_value: None,
+            mime_mapper: MimeMapper::new(),
         }
     }
 
@@ -95,22 +106,12 @@ impl HttpParser {
 
     fn process_raw_token(&mut self, s: &str) -> Result<bool, String> {
         // Handle special bang tokens
-        if s == "!" {
-            self.request.immediate = true;
-            return Ok(true); // Return true to indicate execution should happen
-        }
-        if s == "!!" {
-            self.request.immediate = true;
-            self.request.yes = true;
-            return Ok(true); // Return true to indicate execution should happen
+        if let Some(immediate) = self.handle_bang_token(s) {
+            return Ok(immediate);
         }
 
         // If waiting for header value, use this token as the value
-        if let Some(header_name) = &self.waiting_for_header_value {
-            self.request
-                .headers
-                .insert(header_name.clone(), s.to_string());
-            self.waiting_for_header_value = None;
+        if self.handle_header_value(s)? {
             return Ok(false);
         }
 
@@ -121,50 +122,27 @@ impl HttpParser {
         }
 
         // Check for header (ends with :)
-        if s.ends_with(':') {
-            let header_name = normalize_header(&s[..s.len() - 1]);
-            self.waiting_for_header_value = Some(header_name);
+        if self.handle_header_name(s) {
             return Ok(false);
         }
 
         // Check for multipart form data (contains =@)
-        if s.contains("=@") && !s.contains(' ') {
-            let parts: Vec<&str> = s.splitn(2, "=@").collect();
-            if parts.len() == 2 {
-                self.request
-                    .form_data
-                    .insert(parts[0].to_string(), parts[1].to_string());
-                // Auto-set multipart content-type if not already set
-                if !self.request.headers.contains_key("Content-Type") {
-                    self.request.headers.insert(
-                        "Content-Type".to_string(),
-                        "multipart/form-data".to_string(),
-                    );
-                }
-            }
+        if self.handle_form_data(s) {
             return Ok(false);
         }
 
         // Check for query parameter (contains =)
-        if s.contains('=') && !s.contains(' ') {
-            let parts: Vec<&str> = s.splitn(2, '=').collect();
-            if parts.len() == 2 {
-                self.request
-                    .query_params
-                    .insert(parts[0].to_string(), parts[1].to_string());
-            }
+        if self.handle_query_param(s) {
             return Ok(false);
         }
 
         // Check for URL
-        if self.request.url.is_empty() && is_url(s) {
-            self.request.url = normalize_url(s);
+        if self.handle_url(s) {
             return Ok(false);
         }
 
         // Check for HTTP method
-        if is_method(s) && self.request.method == "GET" {
-            self.request.method = s.to_uppercase();
+        if self.handle_method(s) {
             return Ok(false);
         }
 
@@ -173,16 +151,110 @@ impl HttpParser {
         Ok(false)
     }
 
+    fn handle_bang_token(&mut self, s: &str) -> Option<bool> {
+        match s {
+            TOKEN_IMMEDIATE => {
+                self.request.immediate = true;
+                Some(true) // Return true to indicate execution should happen
+            }
+            TOKEN_IMMEDIATE_YES => {
+                self.request.immediate = true;
+                self.request.yes = true;
+                Some(true) // Return true to indicate execution should happen
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_header_value(&mut self, s: &str) -> Result<bool, String> {
+        if let Some(header_name) = &self.waiting_for_header_value {
+            let header_value = if header_name.to_lowercase() == "content-type"
+                || header_name.to_lowercase() == "accept"
+            {
+                // Apply MIME mapping if it doesn't contain '/'
+                self.mime_mapper.expand_mime_if_needed(s)
+            } else {
+                s.to_string()
+            };
+
+            self.request
+                .headers
+                .insert(header_name.clone(), header_value);
+            self.waiting_for_header_value = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn handle_header_name(&mut self, s: &str) -> bool {
+        if s.ends_with(':') {
+            let header_name = normalize_header(&s[..s.len() - 1]);
+            self.waiting_for_header_value = Some(header_name);
+            return true;
+        }
+        false
+    }
+
+    fn handle_form_data(&mut self, s: &str) -> bool {
+        if s.contains(FORM_DATA_FILE_PREFIX) && !s.contains(' ') {
+            let parts: Vec<&str> = s.splitn(2, FORM_DATA_FILE_PREFIX).collect();
+            if parts.len() == 2 {
+                self.request
+                    .form_data
+                    .insert(parts[0].to_string(), parts[1].to_string());
+                // Auto-set multipart content-type if not already set
+                if !self.request.headers.contains_key(HEADER_CONTENT_TYPE) {
+                    self.request.headers.insert(
+                        HEADER_CONTENT_TYPE.to_string(),
+                        MIME_MULTIPART_FORM_DATA.to_string(),
+                    );
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_query_param(&mut self, s: &str) -> bool {
+        if s.contains(QUERY_PARAM_SEPARATOR) && !s.contains(' ') {
+            let parts: Vec<&str> = s.splitn(2, QUERY_PARAM_SEPARATOR).collect();
+            if parts.len() == 2 {
+                self.request
+                    .query_params
+                    .insert(parts[0].to_string(), parts[1].to_string());
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_url(&mut self, s: &str) -> bool {
+        if self.request.url.is_empty() && is_url(s) {
+            self.request.url = normalize_url(s);
+            return true;
+        }
+        false
+    }
+
+    fn handle_method(&mut self, s: &str) -> bool {
+        if is_method(s) && self.request.method == DEFAULT_METHOD {
+            self.request.method = s.to_uppercase();
+            return true;
+        }
+        false
+    }
+
     fn process_json_token(&mut self, token: &Token) -> Result<bool, String> {
         // Any non-Raw token becomes JSON body
         let json_body = token.json(0);
         self.request.body = Some(json_body);
 
         // Set Content-Type header if not already set
-        if !self.request.headers.contains_key("Content-Type") {
-            self.request
-                .headers
-                .insert("Content-Type".to_string(), "application/json".to_string());
+        if !self.request.headers.contains_key(HEADER_CONTENT_TYPE) {
+            self.request.headers.insert(
+                HEADER_CONTENT_TYPE.to_string(),
+                MIME_APPLICATION_JSON.to_string(),
+            );
         }
 
         Ok(false)
@@ -223,73 +295,4 @@ impl HttpParser {
             }
         }
     }
-}
-
-fn is_url(token: &str) -> bool {
-    token.contains("://") || token.contains('.') || token.contains('/')
-}
-
-fn normalize_url(url: &str) -> String {
-    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("$") {
-        url.to_string()
-    } else {
-        format!("http://{}", url)
-    }
-}
-
-fn is_method(token: &str) -> bool {
-    matches!(
-        token.to_uppercase().as_str(),
-        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
-    )
-}
-
-fn to_header_case(s: &str) -> String {
-    s.split('-')
-        .map(|word| {
-            let mut chars: Vec<char> = word.chars().collect();
-            if !chars.is_empty() {
-                chars[0] = chars[0].to_ascii_uppercase();
-                for i in 1..chars.len() {
-                    chars[i] = chars[i].to_ascii_lowercase();
-                }
-            }
-            chars.into_iter().collect::<String>()
-        })
-        .collect::<Vec<String>>()
-        .join("-")
-}
-
-fn normalize_header(header: &str) -> String {
-    let lower = header.to_lowercase();
-
-    // Handle X- headers - use proper case
-    if lower.starts_with("x-") {
-        return to_header_case(header);
-    }
-
-    let normalized = match lower.as_str() {
-        s if s.contains("auth") => "Authorization".to_string(),
-        s if s.contains("content") && s.contains("type") => "Content-Type".to_string(),
-        s if s.contains("accept") && !s.contains("encoding") && !s.contains("language") => {
-            "Accept".to_string()
-        }
-        s if s.contains("user") && s.contains("agent") => "User-Agent".to_string(),
-        s if s.contains("host") => "Host".to_string(),
-        s if s.contains("referer") => "Referer".to_string(),
-        s if s.contains("origin") => "Origin".to_string(),
-        s if s.contains("cookie") => "Cookie".to_string(),
-        s if s.contains("ua") => "User-Agent".to_string(),
-        s if s.contains("lang") || s.contains("al") => "Accept-Language".to_string(),
-        s if s.contains("ae") || (s.contains("accept") && s.contains("encoding")) => {
-            "Accept-Encoding".to_string()
-        }
-        s if s.contains("cache") && s.contains("control") => "Cache-Control".to_string(),
-        s if s.contains("if") && s.contains("modified") => "If-Modified-Since".to_string(),
-        s if s.contains("if") && s.contains("match") => "If-None-Match".to_string(),
-        s if s.contains("range") => "Range".to_string(),
-        _ => to_header_case(header),
-    };
-
-    normalized
 }

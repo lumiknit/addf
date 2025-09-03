@@ -157,8 +157,8 @@ pub struct Tokenizer {
     in_comment: bool,
 }
 
-impl Tokenizer {
-    pub fn new() -> Self {
+impl Default for Tokenizer {
+    fn default() -> Self {
         Tokenizer {
             tokens: Vec::new(),
             buffer: String::new(),
@@ -167,6 +167,12 @@ impl Tokenizer {
             escape_next: false,
             in_comment: false,
         }
+    }
+}
+
+impl Tokenizer {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn push(&mut self, s: &str) -> Result<(), String> {
